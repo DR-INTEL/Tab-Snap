@@ -1,0 +1,9 @@
+# Public release checklist
+
+TabSnap's public source repository is [Xiaoliudao/Tab-Snap](https://github.com/Xiaoliudao/Tab-Snap), with `main` as its default branch. The original application code is licensed under MIT. **v1.0.0-rc.1** is planned as an unsigned Windows x64 pre-release. The binary package is gated on the exact FFmpeg build's redistribution materials.
+
+1. Keep private media, test exports, build outputs, user data and credentials outside the source repository. Use only the synthetic example for public screenshots.
+2. The candidate was tested in an isolated extraction directory on a Windows development machine. Record this limitation in the release notes and verify a clean Windows installation, display scaling and system file dialogs when such an environment is available.
+3. For the GPL FFmpeg build, prepare the corresponding source and redistribution notices for the exact build and all applicable linked components. Include a stable source download alongside the binary. The pinned FFmpeg revision and build recipes are available as starting references under `release/desktop/source-reference`. The build identity and configuration are in the candidate's `resources/licenses`. Check distribution territories and codec obligations as applicable. [FFmpeg licensing guidance](https://ffmpeg.org/legal.html) · [GNU GPL v3](https://www.gnu.org/licenses/gpl-3.0.en.html)
+4. Preserve the unsigned status notice. [Windows SmartScreen guidance](https://learn.microsoft.com/windows/apps/package-and-deploy/smartscreen-reputation)
+5. After the FFmpeg materials are complete, rebuild from the intended source commit, verify the ZIP, publish the `v1.0.0-rc.1` pre-release, and attach its ZIP, checksum, third-party notices and complete corresponding source. Verify each public download afterwards.

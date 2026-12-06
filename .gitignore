@@ -1,0 +1,39 @@
+# Dependencies and local builds
+node_modules/
+/dist/
+/release/
+/tmp/
+*.log
+*.asar
+*.dll
+*.exe
+*.zip
+*.7z
+
+# Local media, generated scores and project data
+*.[mM][kK][vV]
+*.[mM][pP]4
+*.[mM][oO][vV]
+*.[aA][vV][iI]
+*.[wW][eE][bB][mM]
+*.[mM]4[vV]
+*.[mM][pP][gG]
+*.[mM][pP][eE][gG]
+*.[pP][dD][fF]
+/output/
+/.tabsnap-projects/
+/.cache/
+/.vite/
+
+# Local settings and credentials
+.env
+.env.*
+.envrc
+.npmrc
+*.local
+*.key
+*.pfx
+*.p12
+*.pem
+/.codex/
+/.vscode/

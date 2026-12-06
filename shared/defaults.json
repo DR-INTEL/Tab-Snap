@@ -1,0 +1,30 @@
+{
+  "extraction": {
+    "samplingRate": 5,
+    "similarity": 0.985,
+    "localChange": 0.055,
+    "stableDuration": 0.6,
+    "minimumInterval": 0.2,
+    "ignoreCursor": true,
+    "consecutive": true,
+    "global": false,
+    "enhance": false,
+    "quality": "lossless",
+    "recoverCursor": false,
+    "cursorSensitivity": 0.65,
+    "overlap": 0.22,
+    "motionConfidence": 0.70,
+    "direction": "auto",
+    "filterTransitions": true,
+    "flagReset": true
+  },
+  "pdf": {
+    "paper": "a4",
+    "orientation": "portrait",
+    "margin": 14,
+    "spacing": 4,
+    "scale": 100,
+    "title": "",
+    "numbered": true
+  }
+}
