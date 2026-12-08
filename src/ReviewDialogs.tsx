@@ -2,24 +2,25 @@ import { client } from './client'
 import { useState } from 'react'
 import { ArrowLeft, ArrowRight, Crop, Merge, Scissors } from 'lucide-react'
 import { clock, dimensions, errorKey, useI18n } from './i18n'
-import type { Enhancement, Join, Overrides, Roi, Sheet } from './types'
+import type { Enhancement, ImageChoice, Join, Overrides, Roi, Sheet } from './types'
 import { IconButton, Modal, Numeric } from './ui'
 import { EnhancePanel } from './EnhancePanel'
+import { ScoreImage, VersionPicker } from './ExportImages'
 
-export function SheetReview({ sheet, project, jump, recrop, close, locked, video, canRecrop, enhancement, variant, crop, enhance, restore, duplicate }: {
+export function SheetReview({ sheet, project, jump, recrop, close, locked, video, canRecrop, choice, choose, chooseAll, crop, enhance, restore, duplicate }: {
   sheet: Sheet; project: string; jump: () => void; recrop: () => void; close: () => void; locked: boolean
-  video: boolean; canRecrop: boolean; enhancement?: Enhancement; variant: boolean
+  video: boolean; canRecrop: boolean; choice: ImageChoice; choose: (choice: ImageChoice) => void; chooseAll: (choice: ImageChoice) => void
   crop: (roi?: Roi) => void; enhance: (options: Enhancement, all: boolean) => void; restore: () => void; duplicate: () => void
 }) {
   const { t } = useI18n()
-  const [tab, setTab] = useState<'crop' | 'compare' | 'original' | 'trim' | 'enhance'>('crop')
+  const [tab, setTab] = useState<'selected' | 'crop' | 'cleaned' | 'enhanced' | 'analysis' | 'compare' | 'video' | 'trim' | 'enhance'>('selected')
   const [trim, setTrim] = useState({ left: 0, right: 0, top: 0, bottom: 0 })
   const [zoom, setZoom] = useState(false)
   const [original, setOriginal] = useState('')
   const [error, setError] = useState('')
   const [loading, setLoading] = useState(false)
   async function fullFrame() {
-    setTab('original')
+    setTab('video')
     if (original || loading) return
     setError('')
     setLoading(true)
@@ -27,28 +28,46 @@ export function SheetReview({ sheet, project, jump, recrop, close, locked, video
     catch (cause) { setError(errorKey(cause)) }
     finally { setLoading(false) }
   }
+  const inspected = tab === 'selected' ? sheet.selectedExportImage : tab === 'crop' ? sheet.originalImage
+    : tab === 'cleaned' ? sheet.cleanedImage : tab === 'enhanced' ? sheet.enhancedImage : tab === 'analysis' ? sheet.analysisImage : undefined
+  const comparison = sheet.cleanedImage ?? sheet.enhancedImage
+  const actual = sheet.selectedExportImage.kind
+  const batchChoice = actual === 'stitched' || actual === 'analysis' ? 'auto' : actual
   return <Modal title={t('originalTitle')} wide onClose={close}>
+    <div className="score-version-controls">
+      <div>
+        <p>{t('currentExportImage', { version: t('imageKind.' + actual) })}</p>
+        <VersionPicker sheet={sheet} value={choice} choose={(next) => { choose(next); setTab('selected') }} locked={locked} />
+      </div>
+      <button type="button" className="button small secondary" disabled={locked} onClick={() => { chooseAll(batchChoice); setTab('selected') }}>
+        {t('useVersionForAll', { version: t('imageChoice.' + batchChoice) })}</button>
+    </div>
     <div className="review-tabs">
-      <button type="button" className="button small secondary" aria-pressed={tab === 'crop'} onClick={() => setTab('crop')}>{t('rawCrop')}</button>
-      {sheet.recoveredUrl && <button type="button" className="button small secondary" aria-pressed={tab === 'compare'} onClick={() => setTab('compare')}>{t('compare')}</button>}
-      {video && <button type="button" className="button small secondary" aria-pressed={tab === 'original'} onClick={() => void fullFrame()}>{t('sourceFrame')}</button>}
+      <button type="button" className="button small secondary" aria-pressed={tab === 'selected'} onClick={() => setTab('selected')}>{t('showSelectedExportImage')}</button>
+      <button type="button" className="button small secondary" aria-pressed={tab === 'crop'} onClick={() => setTab('crop')}>{t('imageKind.' + sheet.originalImage.kind)}</button>
+      {(['cleaned', 'enhanced', 'analysis'] as const).map((kind) => sheet[`${kind}Image`] &&
+        <button key={kind} type="button" className="button small secondary" aria-pressed={tab === kind} onClick={() => setTab(kind)}>{t('imageKind.' + kind)}</button>)}
+      {comparison && <button type="button" className="button small secondary" aria-pressed={tab === 'compare'} onClick={() => setTab('compare')}>{t('compare')}</button>}
+      {video && <button type="button" className="button small secondary" aria-pressed={tab === 'video'} onClick={() => void fullFrame()}>{t('sourceFrame')}</button>}
       <button type="button" className="button small secondary" aria-pressed={tab === 'trim'} onClick={() => setTab('trim')}>{t('trimImage')}</button>
       <button type="button" className="button small secondary" aria-pressed={tab === 'enhance'} onClick={() => setTab('enhance')}>{t('enhanceImage')}</button>
       {tab !== 'trim' && tab !== 'enhance' && <button className="text-button" type="button" aria-pressed={zoom} onClick={() => setZoom(!zoom)}>{t('actualPixels')}</button>}
     </div>
     {sheet.flags?.map((flag) => <p key={flag} className="review-warning">{t('flag.' + flag)}</p>)}
     {tab !== 'trim' && tab !== 'enhance' && <div className={'original-score ' + (zoom ? 'actual-pixels' : '')}>
-      {tab === 'crop' && <img src={sheet.url} alt={t('originalScore')} />}
-      {tab === 'compare' && <div className="comparison">
-        <figure><figcaption>{t('rawCrop')}</figcaption><img src={sheet.url} alt={t('rawCrop')} /></figure>
-        <figure><figcaption>{t('restored')}</figcaption><img src={sheet.recoveredUrl} alt={t('restored')} /></figure>
+      {inspected && <ScoreImage image={inspected} alt={t('imageKind.' + inspected.kind)} immediate />}
+      {tab === 'compare' && comparison && <div className="comparison">
+        <figure><figcaption>{t('imageKind.' + sheet.originalImage.kind)}</figcaption>
+          <ScoreImage image={sheet.originalImage} alt={t('imageKind.' + sheet.originalImage.kind)} immediate /></figure>
+        <figure><figcaption>{t('imageKind.' + comparison.kind)}</figcaption>
+          <ScoreImage image={comparison} alt={t('imageKind.' + comparison.kind)} immediate /></figure>
       </div>}
-      {tab === 'original' && (original ? <img src={original} alt={t('sourceFrame')} /> : <p className="review-warning">{t(error || 'sourceLoading')}</p>)}
+      {tab === 'video' && (original ? <img src={original} alt={t('sourceFrame')} /> : <p className="review-warning">{t(error || 'sourceLoading')}</p>)}
     </div>}
-    {tab === 'enhance' && <EnhancePanel project={project} sheet={sheet} options={enhancement} variant={variant} apply={enhance} locked={locked} />}
+    {tab === 'enhance' && <EnhancePanel project={project} sheet={sheet} apply={enhance} locked={locked} />}
     {tab === 'trim' && <>
       <div className="trim-preview">
-        <img src={sheet.url} alt={t('rawCrop')} />
+        <ScoreImage image={sheet.selectedExportImage} alt={t('showSelectedExportImage')} immediate />
         <span style={{ left: 100 * trim.left / sheet.width + '%', right: 100 * trim.right / sheet.width + '%',
           top: 100 * trim.top / sheet.height + '%', bottom: 100 * trim.bottom / sheet.height + '%' }} />
       </div>
@@ -71,7 +90,7 @@ export function SheetReview({ sheet, project, jump, recrop, close, locked, video
     <div className="modal-actions">
       <span className="modal-meta">{dimensions(sheet.width, sheet.height)} {t('unit.pixels')} · {clock(sheet.time, true)}</span>
       <button type="button" className="button secondary" disabled={locked} onClick={duplicate}>{t('duplicateSheet')}</button>
-      {(sheet.rootId || enhancement) && <button className="button secondary" type="button" disabled={locked} onClick={restore}>{t('restoreSheet')}</button>}
+      {(sheet.rootId || sheet.enhancedImage) && <button className="button secondary" type="button" disabled={locked} onClick={restore}>{t('restoreSheet')}</button>}
       {video && <button type="button" className="button secondary" onClick={jump}>{t('goVideo')}</button>}
       {video && canRecrop && <button type="button" className="button secondary" disabled={locked} onClick={recrop}><Crop size={15} />{t('recrop')}</button>}
     </div>
@@ -97,7 +116,7 @@ export function StitchReview({ joins, index, setIndex, sheets, apply, busy, clos
   const nextProblem = joins.findIndex((join, i) => i > index && (join.type === 'break' || join.type === 'same'))
   function image(sheet: Sheet, x: number, y: number, w: number, h: number) {
     return <figure><figcaption>{clock(sheet.time, true)}</figcaption><div className="overlap-image">
-      <img src={sheet.url} alt={t('scoreFragment')} />
+      <ScoreImage image={sheet.selectedExportImage} alt={t('scoreFragment')} immediate />
       {overlaps && <span style={{ left: x / sheet.width * 100 + '%', top: y / sheet.height * 100 + '%',
         width: w / sheet.width * 100 + '%', height: h / sheet.height * 100 + '%' }} />}
     </div></figure>

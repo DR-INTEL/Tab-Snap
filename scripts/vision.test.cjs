@@ -64,15 +64,13 @@ async function encode(args) {
 async function scan(file, folder, settings) {
   const meta = await probe(file, tools)
   const sheets = []
-  const revision = new Map()
   const before = performance.now()
   const stats = await analyze({ file, folder, meta, roi, tools, settings, start: 0, end: meta.duration }, {
     emit: (event) => {
       if (event.type === 'sheet') sheets.push({ ...event.sheet, path: path.join(folder, event.sheet.id + '.png') })
-      if (event.type === 'revision') revision.set(event.id, event)
     }, paused: () => false, signal: AbortSignal.timeout(35000),
   })
-  return { sheets, revision, meta, stats, seconds: (performance.now() - before) / 1000 }
+  return { sheets, meta, stats, seconds: (performance.now() - before) / 1000 }
 }
 
 test('four directions of continuous scoring join across variable speed and a pause', async (context) => {
@@ -175,8 +173,8 @@ test('moving green, blue and warm highlights preserve the raw crop and produce a
   const result = await scan(video, folder, { mode: 'cursor', recoverCursor: true })
   assert.equal(result.sheets.length, 4, result.sheets.map((sheet) => sheet.time).join(','))
   assert(result.sheets.at(-1).flags.includes('reset'))
-  const variants = result.sheets.slice(0, 3).map((sheet) => result.revision.get(sheet.id)?.recovered)
-  assert(variants.every(Boolean), JSON.stringify([...result.revision.values()]))
+  const variants = result.sheets.slice(0, 3).map((sheet) => sheet.cleanedImage?.id)
+  assert(variants.every(Boolean) && result.sheets.every((sheet) => sheet.analysisImage?.id), JSON.stringify(result.sheets))
   for (const [index, sheet] of result.sheets.slice(0, 3).entries()) {
     const restored = await readFile(path.join(folder, variants[index] + '.png'))
     const original = await readFile(sheet.path)

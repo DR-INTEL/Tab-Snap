@@ -1,6 +1,7 @@
 const path = require('node:path')
 const { randomUUID } = require('node:crypto')
 const { access, copyFile, link, mkdir, readdir, readFile, rename, rm, unlink, writeFile } = require('node:fs/promises')
+const { scoreImages } = require('./score-assets.cjs')
 
 const uuid = /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i
 const valid = (key) => typeof key === 'string' && uuid.test(key)
@@ -52,14 +53,12 @@ function createProjectStore(root) {
       await mkdir(folder, { recursive: true })
       const keep = new Set()
       for (const item of items) {
-        const filename = item.id + '.' + item.format
-        keep.add(filename)
-        await materialize(item.path, path.join(folder, filename))
-        const variant = variants.get(item.recovered)
-        if (variant) {
-          const name = item.recovered + '.png'
-          await materialize(variant.file, path.join(folder, name))
-          keep.add(name)
+        for (const image of scoreImages(item)) {
+          const source = image.id === item.id ? item.path : variants.get(image.id)?.file
+          if (!source) throw new Error('IMAGE_MISSING')
+          const filename = image.id + '.' + image.format
+          if (!keep.has(filename)) await materialize(source, path.join(folder, filename))
+          keep.add(filename)
         }
       }
       const temporary = path.join(folder, 'project-' + randomUUID() + '.tmp')
@@ -80,10 +79,9 @@ function createProjectStore(root) {
       const folder = directory(key)
       const record = await read(key)
       for (const item of record.items) {
-        if (!valid(item.id) || !['png', 'jpg'].includes(item.format) ||
-            (item.recovered && !valid(item.recovered))) throw new Error('PROJECT_VERSION')
-        const filenames = [item.id + '.' + item.format, ...(item.recovered ? [item.recovered + '.png'] : [])]
-        for (const name of filenames) {
+        for (const image of scoreImages(item)) {
+          if (!valid(image.id) || !['png', 'jpg'].includes(image.format)) throw new Error('PROJECT_VERSION')
+          const name = image.id + '.' + image.format
           const source = path.join(folder, name)
           await access(source)
           await materialize(source, path.join(destination, name))

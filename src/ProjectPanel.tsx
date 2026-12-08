@@ -1,7 +1,7 @@
 import { useRef, useState } from 'react'
 import { ChevronDown, CirclePlay, FileVideo, FlaskConical, FolderOpen, Pause, Play, ScanLine, SlidersHorizontal, Square } from 'lucide-react'
 import { clock, dimensions, useI18n } from './i18n'
-import type { Detection, Direction, Extraction, Mode, Project } from './types'
+import type { Detection, Direction, Extraction, Mode, Project, ScoreCandidate } from './types'
 import { IconButton, Numeric, Switch } from './ui'
 import defaults from '../shared/defaults.json'
 
@@ -10,7 +10,7 @@ const presets: Record<string, { mode: Mode; options?: Partial<Extraction> }> = {
   auto: { mode: 'auto' },
   pages: { mode: 'pages' },
   cursor: { mode: 'cursor', options: { recoverCursor: true, ignoreCursor: true } },
-  viewport: { mode: 'viewport', options: { samplingRate: 5, overlap: 0.22, global: false } },
+  viewport: { mode: 'viewport' },
   horizontal: { mode: 'scroll', options: { samplingRate: 8, direction: 'x' } },
   vertical: { mode: 'scroll', options: { samplingRate: 8, direction: 'y' } },
 }
@@ -23,7 +23,8 @@ function readPreset(): { mode: Mode; options: Extraction } | null {
 
 export function ProjectPanel({ project, settings, setSettings, restore, open, openDemo, mode, setMode, active, paused, stopping,
   canAnalyze, opening, start, test, togglePause, cancel, detection, detecting, detect, canDetect,
-  linked, relink, recommending, recommend, recommendation, useCandidate, nextCandidate, clearCandidate, openRemembered, native }: {
+  linked, relink, recommending, recommend, recommendation, useCandidate, nextCandidate, clearCandidate, openRemembered, native,
+  preview, canPreview, previewing, scoreCandidates }: {
   project: Project | null; settings: Extraction; setSettings: (settings: Extraction) => void; restore: () => void
   open: () => void; openDemo?: () => void; mode: Mode; setMode: (value: Mode) => void
   active: boolean; paused: boolean; stopping: boolean; canAnalyze: boolean; opening: boolean
@@ -33,6 +34,7 @@ export function ProjectPanel({ project, settings, setSettings, restore, open, op
   recommendation: { total: number; current: number; sampled: number; support: number } | null
   useCandidate: () => void; nextCandidate: () => void; clearCandidate: () => void
   openRemembered?: () => void
+  preview: (time?: number) => void; canPreview: boolean; previewing: boolean; scoreCandidates: ScoreCandidate[]
 }) {
   const { t, number, bytes } = useI18n()
   const [advanced, setAdvanced] = useState(false)
@@ -120,16 +122,41 @@ export function ProjectPanel({ project, settings, setSettings, restore, open, op
             {detection.flags.includes('cursor') && <span>{t('cursorObserved')}</span>}
           </p>}
         </div>}
+        {mode !== 'manual' && <label className="field"><span>{t('scoreSurface')}</span>
+          <select value={settings.surface} disabled={active || opening} onChange={(event) => set('surface', event.target.value as Extraction['surface'])}>
+            {(['auto', 'ordinary', 'transparent'] as const).map((value) =>
+              <option key={value} value={value}>{t('surface.' + value)}</option>)}
+          </select>
+        </label>}
         <button type="button" className="advanced-toggle" aria-expanded={advanced} onClick={() => setAdvanced(!advanced)}>
           <ChevronDown size={15} className={advanced ? 'rotated' : ''} /> {t('advanced')}
         </button>
         {advanced && <div className="advanced-fields">
         {mode !== 'manual' && <div className="switches">
+          <Switch label={t('scorePresence')} checked={settings.presence} disabled={active} onChange={(value) => set('presence', value)} />
+          <Switch label={t('normalizeHighlight')} checked={settings.normalizeHighlight} disabled={active} onChange={(value) => set('normalizeHighlight', value)} />
           <Switch label={t('highlight')} checked={settings.ignoreCursor} disabled={active} onChange={(value) => set('ignoreCursor', value)} />
+          <Switch label={t('cleanOutput')} checked={settings.cleanOutput} disabled={active} onChange={(value) => set('cleanOutput', value)} />
+          <Switch label={t('keepScoreCandidates')} checked={settings.keepCandidates} disabled={active} onChange={(value) => set('keepCandidates', value)} />
           {effective !== 'scroll' && <Switch label={t('repeatFilter')} checked={settings.consecutive} disabled={active} onChange={(value) => set('consecutive', value)} />}
-          {effective !== 'scroll' && <Switch label={t('recover')} checked={settings.recoverCursor} disabled={active} onChange={(value) => set('recoverCursor', value)} />}
         </div>}
           {mode !== 'manual' && <>
+            {effective !== 'scroll' && <label className="field"><span>{t('recover')}</span>
+              <select value={String(settings.recoverCursor)} disabled={active} onChange={(event) =>
+                set('recoverCursor', event.target.value === 'auto' ? 'auto' : event.target.value === 'true')}>
+                {(['auto', 'true', 'false'] as const).map((value) => <option key={value} value={value}>{t('recover.' + value)}</option>)}
+              </select>
+            </label>}
+            {settings.presence && <Numeric label={t('presenceThreshold')} value={settings.presenceThreshold} min={0.15} max={0.9} step={0.01}
+              disabled={active} onChange={(v) => set('presenceThreshold', v)} />}
+            {settings.surface !== 'ordinary' && <Numeric label={t('backgroundSuppression')} value={settings.backgroundSuppression}
+              min={0} max={1} step={0.05} disabled={active} onChange={(v) => set('backgroundSuppression', v)} />}
+            <Numeric label={t('localContrast')} value={settings.localContrast} min={0.65} max={1.5} step={0.05}
+              disabled={active} onChange={(v) => set('localContrast', v)} />
+            {(settings.ignoreCursor || settings.recoverCursor) && <Numeric label={t('cursorSensitivity')} value={settings.cursorSensitivity}
+              min={0} max={1} step={0.05} disabled={active} onChange={(v) => set('cursorSensitivity', v)} />}
+            <button type="button" className="button secondary" disabled={!canPreview} onClick={() => preview()}>
+              <FlaskConical size={15} />{t(previewing ? 'scorePreviewLoading' : 'scorePreview')}</button>
             <Numeric label={t('sampling')} value={settings.samplingRate} min={1} max={15} suffix={t('unit.fps')} disabled={active} onChange={(v) => set('samplingRate', v)} />
             {effective !== 'scroll' && <>
             <Numeric label={t('similarity')} value={settings.similarity} min={0.85} max={1} step={0.005} disabled={active} onChange={(v) => set('similarity', v)} />
@@ -137,10 +164,7 @@ export function ProjectPanel({ project, settings, setSettings, restore, open, op
             <Numeric label={t('stableFrame')} value={settings.stableDuration} min={0.15} max={3} step={0.05} suffix={t('unit.seconds')} disabled={active} onChange={(v) => set('stableDuration', v)} />
             <Numeric label={t('minInterval')} value={settings.minimumInterval} min={0} max={8} step={0.05} suffix={t('unit.seconds')} disabled={active} onChange={(v) => set('minimumInterval', v)} />
             <Switch label={t('globalDedup')} checked={settings.global} disabled={active} onChange={(v) => set('global', v)} />
-            {settings.recoverCursor && <>
-              <p className="panel-note">{t('recoverHint')}</p>
-              <Numeric label={t('cursorSensitivity')} value={settings.cursorSensitivity} min={0} max={1} step={0.05} disabled={active} onChange={(v) => set('cursorSensitivity', v)} />
-            </>}
+            {settings.recoverCursor && <p className="panel-note">{t('recoverHint')}</p>}
             <Switch label={t('transitions')} checked={settings.filterTransitions} disabled={active} onChange={(v) => set('filterTransitions', v)} />
             <Switch label={t('flagReset')} checked={settings.flagReset} disabled={active} onChange={(v) => set('flagReset', v)} />
             <p className="panel-note">{t('flagResetHint')}</p>
@@ -155,13 +179,14 @@ export function ProjectPanel({ project, settings, setSettings, restore, open, op
               </select>
             </label>
           </>}
-          {(effective !== 'scroll' && (!settings.recoverCursor || mode === 'manual')) && <>
+          {effective !== 'scroll' && <>
           <Switch label={t('imageEnhance')} checked={settings.enhance} disabled={active} onChange={(v) => set('enhance', v)} />
+          {(mode === 'manual' || (!settings.recoverCursor && !settings.cleanOutput && !settings.enhance)) &&
           <label className="field"><span>{t('quality')}</span>
             <select value={settings.quality} disabled={active} onChange={(event) => set('quality', event.target.value as Extraction['quality'])}>
               <option value="lossless">{t('lossless')}</option><option value="jpeg">{t('jpeg')}</option>
             </select>
-          </label>
+          </label>}
           </>}
           <button type="button" className="text-button" onClick={restore} disabled={active}>{t('restore')}</button>
           <button type="button" className="text-button" disabled={active} onClick={() => {
@@ -173,6 +198,15 @@ export function ProjectPanel({ project, settings, setSettings, restore, open, op
             setMode(custom.mode); setSettings({ ...presetDefaults, ...custom.options })
           }}>{t('loadPreset')}</button>}
         </div>}
+        {scoreCandidates.length > 0 && <details className="score-candidates">
+          <summary>{t('scoreCandidates', { count: scoreCandidates.length })}</summary>
+          <p className="panel-note">{t('scoreCandidatesHint')}</p>
+          <ul>{scoreCandidates.map((item) => <li key={item.reason + item.time}>
+            <button type="button" className="text-button" disabled={!canPreview} onClick={() => preview(item.time)}>
+              {clock(item.time, true)} · {t('scoreCandidate.' + item.reason)}
+            </button>
+          </li>)}</ul>
+        </details>}
       </section>
     </div>
     <div className="project-actions">

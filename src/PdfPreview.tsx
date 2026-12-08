@@ -1,10 +1,11 @@
 import { useI18n } from './i18n'
 import { Fragment, useEffect, useMemo, useRef, useState } from 'react'
 import { ArrowLeft, ArrowRight, FileText, LayoutTemplate, Minus, Plus, SlidersHorizontal } from 'lucide-react'
-import { layoutSheets, type Placement } from '../shared/layout.mjs'
-import type { Enhancement, PdfGraphics, PdfOptions, Sheet } from './types'
+import type { PdfLayout, Placement } from '../shared/layout.mjs'
+import type { ImageChoice, ImageSelection, PdfGraphics, PdfOptions, Sheet } from './types'
 import { IconButton, Numeric, Switch } from './ui'
-import { ScoreImage } from './EnhancePanel'
+import { ScoreImage, VersionPicker } from './ExportImages'
+import { choiceFor } from './scoreImages'
 
 const paperPresets = {
   compact: { margin: 10, spacing: 2.5, scale: 100 },
@@ -23,7 +24,7 @@ export function orderedSheets(sheets: Sheet[], order = [] as string[]) {
   return [...result, ...byId.values()]
 }
 
-export function pdfGraphics(settings: PdfOptions, layout: ReturnType<typeof layoutSheets>): PdfGraphics {
+export function pdfGraphics(settings: PdfOptions, layout: PdfLayout): PdfGraphics {
   const output: PdfGraphics = {}
   for (const key of ['title', 'header', 'footer'] as const) {
     const box = layout.labels[key]
@@ -47,10 +48,10 @@ export function pdfGraphics(settings: PdfOptions, layout: ReturnType<typeof layo
   return output
 }
 
-export function PdfPreview({ sheets: sourceSheets, settings, setSettings, checkpoint, project, enhancements, useRestored, locked, alignment }: {
+export function PdfPreview({ sheets, settings, layout, graphics, selection, chooseImage, setSettings, checkpoint, locked, sourceControls, alignment }: {
   sheets: Sheet[]; settings: PdfOptions; setSettings: (settings: PdfOptions) => void
-  project?: string; enhancements: Record<string, Enhancement>; useRestored: boolean; locked: boolean
-  alignment?: React.ReactNode
+  layout: PdfLayout; graphics: PdfGraphics; selection: ImageSelection; chooseImage: (id: string, value: ImageChoice) => void; locked: boolean
+  sourceControls?: React.ReactNode; alignment?: React.ReactNode
   checkpoint: () => void
 }) {
   const { t } = useI18n()
@@ -58,13 +59,11 @@ export function PdfPreview({ sheets: sourceSheets, settings, setSettings, checkp
   const [zoom, setZoom] = useState(85)
   const [fit, setFit] = useState<'width' | 'page' | null>(null)
   const [continuous, setContinuous] = useState(false)
+  const [showSources, setShowSources] = useState(false)
   const [selected, setSelected] = useState('')
   const [space, setSpace] = useState({ width: 0, height: 0 })
   const stage = useRef<HTMLDivElement>(null)
-  const sheets = useMemo(() => orderedSheets(sourceSheets, settings.order), [sourceSheets, settings.order])
-  const layout = useMemo(() => layoutSheets(sheets, settings), [sheets, settings])
   const images = useMemo(() => new Map(sheets.map((sheet) => [sheet.id, sheet])), [sheets])
-  const graphics = useMemo(() => pdfGraphics(settings, layout), [settings, layout])
   const total = layout.pages.length
   const active = Math.max(0, Math.min(page, total - 1))
   const selectedPage = layout.pages.findIndex((items) => items.some((item) => item.id === selected))
@@ -127,11 +126,14 @@ export function PdfPreview({ sheets: sourceSheets, settings, setSettings, checkp
       {placements.map(({ id, x, y, width, height }) => {
         const sheet = images.get(id)!
         const position = { left: x * ratio, top: y * ratio, width: width * ratio, height: height * ratio }
-        const image = <ScoreImage sheet={sheet} project={project} variant={useRestored} options={enhancements[id]}
+        const image = <ScoreImage image={sheet.selectedExportImage}
           alt={mini ? '' : t('scoreFragment')} style={mini ? position : undefined} />
         return mini ? <Fragment key={id}>{image}</Fragment> : <button key={id} type="button"
           aria-label={t('chooseSheet', { number: sheets.indexOf(sheet) + 1 })} aria-pressed={selected === id}
-          className="paper-row" style={position} onClick={() => setSelected(id)}>{image}</button>
+          className={'paper-row' + (showSources && sheet.selectedExportImage.kind === 'original' ? ' export-original' : '')}
+          data-sheet-id={sheet.id} style={position} onClick={() => setSelected(id)}>
+          {image}{showSources && <span className="paper-source-label">{t('imageKind.' + sheet.selectedExportImage.kind)}</span>}
+        </button>
       })}
       {settings.numbered && <span className="page-number" style={{
         bottom: (layout.height - layout.labels.numberY - 2) * ratio, fontSize: 9 * ratio,
@@ -143,6 +145,7 @@ export function PdfPreview({ sheets: sourceSheets, settings, setSettings, checkp
     <aside className="panel pdf-settings" aria-label={t('pdfSettings')}>
       <div className="panel-head"><h2><SlidersHorizontal size={17} />{t('pageSettings')}</h2></div>
       <div className="pdf-fields">
+        {sourceControls}
         <label className="field"><span>{t('layoutPreset')}</span><select value={preset} onChange={(event) => {
           const values = paperPresets[event.target.value as keyof typeof paperPresets]
           setSettings(values ? { ...settings, ...values, margins: undefined } : { ...settings, margins: { ...settings.margins } })
@@ -195,6 +198,7 @@ export function PdfPreview({ sheets: sourceSheets, settings, setSettings, checkp
         <button type="button" className="text-button" aria-pressed={fit === 'width'} onClick={() => setFit('width')}>{t('fitWidth')}</button>
         <button type="button" className="text-button" aria-pressed={fit === 'page'} onClick={() => setFit('page')}>{t('fitPage')}</button>
         <Switch label={t('continuousPages')} checked={continuous} onChange={setContinuous} />
+        <Switch label={t('showExportImageTypes')} checked={showSources} onChange={setShowSources} />
       </div>
       <div className={'pdf-stage ' + (continuous ? 'continuous' : '')} ref={stage}>
         {total ? (continuous ? layout.pages.map((items, index) => <div key={index} data-page={index}>{paper(items, index, scale)}</div>) :
@@ -213,6 +217,9 @@ export function PdfPreview({ sheets: sourceSheets, settings, setSettings, checkp
       <div className="panel-head"><h2><LayoutTemplate size={17} />{t('pages')}</h2><span className="count">{total}</span></div>
       {selectedIndex >= 0 && <div className="pdf-row-controls">
         <strong>{t('sheetIndex', { number: selectedIndex + 1 })}</strong>
+        <p className="panel-note">{t('currentExportImage', { version: t('imageKind.' + sheets[selectedIndex].selectedExportImage.kind) })}</p>
+        <VersionPicker sheet={sheets[selectedIndex]} value={choiceFor(sheets[selectedIndex], selection)}
+          choose={(choice) => chooseImage(selected, choice)} locked={locked} />
         <div className="pdf-row-buttons">
           <button className="text-button" disabled={locked || selectedIndex === 0} onClick={() => moveRow(selectedIndex - 1)}>{t('moveUp')}</button>
           <button className="text-button" disabled={locked || selectedIndex >= sheets.length - 1} onClick={() => moveRow(selectedIndex + 1)}>{t('moveDown')}</button>

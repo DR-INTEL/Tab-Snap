@@ -2,7 +2,7 @@ const assert = require('node:assert/strict')
 const path = require('node:path')
 const { createHash } = require('node:crypto')
 const { execFileSync } = require('node:child_process')
-const { createReadStream, existsSync } = require('node:fs')
+const { createReadStream } = require('node:fs')
 const { copyFile, mkdir, readFile, readdir, rename, stat, unlink, writeFile } = require('node:fs/promises')
 const { build, Platform, Arch } = require('electron-builder')
 const { listPackage } = require('@electron/asar')
@@ -11,11 +11,10 @@ const { NtExecutable, NtExecutableResource } = require('pe-library')
 const { version } = require('../package.json')
 
 const root = path.join(__dirname, '..')
-const release = 'autobuild-2026-11-26-12-56'
-const ffmpegBuild = 'ffmpeg-n8.1.3-41-ga8029b6528-win64-gpl-shared-8.1'
-const ffmpegHash = 'faed69386a7dd56f4d5d2d62f1e2a19c82a5996914b854ee709b8dd4fa15fe00'
-const out = path.join(root, 'release', 'desktop')
-const cache = path.join(root, 'tmp', 'phase5-deps')
+const out = path.join(root, 'release', 'desktop', 'v' + version)
+const cache = path.join(root, 'tmp', 'win-package', 'v' + version)
+const videoTools = path.resolve(process.env.TABSNAP_VIDEO_TOOLS || path.join(root, 'tmp', 'win-video-tools'))
+const videoSources = path.resolve(process.env.TABSNAP_VIDEO_SOURCES || path.join(root, 'tmp', 'win-video-sources'))
 const tar = path.join(process.env.SystemRoot || 'C:\\Windows', 'System32', 'tar.exe')
 const runtimePackages = ['pdf-lib', '@pdf-lib/standard-fonts', '@pdf-lib/upng', 'pako', 'tslib', 'pngjs']
 const bundledPackages = ['react', 'react-dom', 'scheduler', 'lucide-react', ...runtimePackages]
@@ -34,29 +33,49 @@ async function sha(file) {
 }
 
 async function videoRuntime() {
-  await mkdir(cache, { recursive: true })
-  const archive = path.join(cache, ffmpegBuild + '.zip')
-  if (!existsSync(archive)) {
-    const pending = archive + '.download'
-    const url = 'https://github.com/FFmpeg-Builds/FFmpeg-Builds/releases/download/' + release + '/' + ffmpegBuild + '.zip'
-    run(path.join(path.dirname(tar), 'curl.exe'), ['--fail', '--location', '--show-error', '--max-time', '240', '--output', pending, url])
-    assert.equal(await sha(pending), ffmpegHash, 'FFmpeg download checksum')
-    await rename(pending, archive)
+  const recipe = path.join(__dirname, 'build-win-video-tools.sh')
+  const sourceStage = path.join(cache, 'ffmpeg-source')
+  const sourceDescription = path.join(root, 'docs', 'FFMPEG-BUILD.md')
+  await mkdir(sourceStage, { recursive: true })
+  const archives = [...(await readFile(recipe, 'utf8')).matchAll(/^([a-f0-9]{64})  ([\w.-]+\.tar\.gz)$/gm)]
+  assert.equal(archives.length, 3, 'Pinned video source archives')
+  for (const [, hash, name] of archives) {
+    const archive = path.join(videoSources, name)
+    assert.equal(await sha(archive), hash, 'Source checksum for ' + name)
+    await copyFile(archive, path.join(sourceStage, name))
   }
-  assert.equal(await sha(archive), ffmpegHash, 'Cached FFmpeg archive checksum')
-  const extracted = path.join(cache, 'verified')
-  await mkdir(extracted, { recursive: true })
-  run(tar, ['-xf', archive, '-C', extracted, ffmpegBuild + '/bin', ffmpegBuild + '/LICENSE.txt'])
-  const ffmpeg = path.join(extracted, ffmpegBuild)
-  const programs = ['ffmpeg', 'ffprobe']
-  const details = programs.map((program) => {
-    const output = run(path.join(ffmpeg, 'bin', program + '.exe'), ['-version'], true)
-    assert.match(output, /n8\.1\.3-41-ga8029b6528-20261126/)
-    assert.match(output, /--enable-gpl .*--enable-version3 .*--enable-shared/)
-    assert(!output.includes('--enable-nonfree'), 'FFmpeg build enables non-redistributable components')
-    return output
-  })
-  return { ffmpeg, details: details.join('\n') }
+  const metadata = ['BINARIES.sha256', 'DLL-IMPORTS.txt']
+  const hashes = await readFile(path.join(videoTools, metadata[0]), 'utf8')
+  const binaryHashes = new Map([...hashes.matchAll(/^([a-f0-9]{64}) [ *]bin\/([^\r\n]+)$/gm)]
+    .map(([, digest, file]) => [file, digest]))
+  const binaryFiles = await readdir(path.join(videoTools, 'bin'))
+  assert.equal(binaryHashes.size, binaryFiles.length, 'Number of binary checksums')
+  for (const required of ['ffmpeg.exe', 'ffprobe.exe', 'libwinpthread-1.dll']) assert(binaryFiles.includes(required), 'Missing ' + required)
+  assert(binaryFiles.every((file) => /^(ffmpeg|ffprobe)\.exe$|^(avcodec|avdevice|avfilter|avformat|avutil|swresample|swscale|libwinpthread)-\d+\.dll$/i.test(file)))
+  for (const bin of binaryFiles) {
+    assert.equal(await sha(path.join(videoTools, 'bin', bin)), binaryHashes.get(bin), 'Build checksum for ' + bin)
+  }
+  for (const program of ['ffmpeg', 'ffprobe']) {
+    const output = run(path.join(videoTools, 'bin', program + '.exe'), ['-version'], true)
+    assert.match(output, /8\.1\.3.*TabSnap/)
+    for (const option of ['--disable-autodetect', '--enable-gpl', '--enable-version3', '--enable-shared', '--enable-libx264', '--enable-zlib']) {
+      assert(output.includes(option), 'Missing video build option ' + option)
+    }
+    assert(!output.includes('--enable-nonfree'))
+  }
+  for (const file of metadata) await copyFile(path.join(videoTools, file), path.join(sourceStage, file))
+  const licenses = await readdir(path.join(videoTools, 'licenses'))
+  for (const required of ['FFMPEG-BUILD.txt', 'FFMPEG-GPL-3.0.txt', 'X264-GPL-2.0.txt', 'ZLIB.txt',
+    'MINGW-WINPTHREADS.txt', 'MINGW-CRT.txt', 'MINGW-CRT-RUNTIME.txt', 'MINGW-W64.txt',
+    'GCC-RUNTIME-EXCEPTION.txt', 'GCC-GPL-3.0.txt']) assert(licenses.includes(required), 'Missing ' + required)
+  for (const file of licenses) await copyFile(path.join(videoTools, 'licenses', file), path.join(sourceStage, file))
+  await copyFile(recipe, path.join(sourceStage, path.basename(recipe)))
+  await copyFile(sourceDescription, path.join(sourceStage, path.basename(sourceDescription)))
+  const sourceName = 'TabSnap-v' + version + '-ffmpeg-source.zip'
+  await mkdir(out, { recursive: true })
+  run(tar, ['-a', '-cf', path.join(out, sourceName), '-C', sourceStage, ...archives.map((entry) => entry[2]),
+    ...metadata, ...licenses, path.basename(recipe), path.basename(sourceDescription)])
+  return sourceName
 }
 
 async function thirdPartyNotices() {
@@ -108,11 +127,9 @@ async function tree(directory, base = directory) {
 }
 
 async function main() {
-  if (process.platform !== 'win32' || process.arch !== 'x64') throw new Error('Build the Windows x64 candidate on Windows x64.')
+  if (process.platform !== 'win32' || process.arch !== 'x64') throw new Error('Build the Windows x64 package on Windows x64.')
   await mkdir(cache, { recursive: true })
-  const [runtime, notices] = await Promise.all([videoRuntime(), thirdPartyNotices()])
-  const details = path.join(cache, 'FFMPEG-BUILD.txt')
-  await writeFile(details, 'Archive ' + ffmpegBuild + '.zip\nSHA-256 ' + ffmpegHash + '\n\n' + runtime.details)
+  const [sourceName, notices] = await Promise.all([videoRuntime(), thirdPartyNotices()])
   run(process.execPath, [path.join(__dirname, 'make-icon.cjs')])
   run(process.execPath, [require.resolve('typescript/bin/tsc'), '--noEmit'])
   run(process.execPath, [path.join(root, 'node_modules', 'vite', 'bin', 'vite.js'), 'build'])
@@ -127,16 +144,15 @@ async function main() {
       electronLanguages: ['en-US', 'zh-CN'],
       directories: { output: out },
       files: [
-        'package.json', 'electron/*.cjs', 'backend/{workspace,media,projects}.cjs', 'shared/**', 'dist/**',
+        'package.json', 'electron/*.cjs', 'backend/{workspace,media,projects,score-assets}.cjs', 'shared/**', 'dist/**',
         ...dependencies,
         '!node_modules/pdf-lib/{es,dist,src}{,/**}',
         '!node_modules/pngjs/browser.js',
         '!**/*.{map,ts}', '!**/{CHANGELOG,README,README.md}',
       ],
       extraResources: [
-        { from: path.join(runtime.ffmpeg, 'bin'), to: 'video-tools', filter: ['ffmpeg.exe', 'ffprobe.exe', '*.dll'] },
-        { from: path.join(runtime.ffmpeg, 'LICENSE.txt'), to: 'licenses/FFMPEG-GPL-3.0.txt' },
-        { from: details, to: 'licenses/FFMPEG-BUILD.txt' },
+        { from: path.join(videoTools, 'bin'), to: 'video-tools', filter: ['ffmpeg.exe', 'ffprobe.exe', '*.dll'] },
+        { from: path.join(videoTools, 'licenses'), to: 'licenses', filter: ['*.txt'] },
         { from: notices, to: 'licenses/JAVASCRIPT-LICENSES.txt' },
         { from: 'THIRD-PARTY-NOTICES.md', to: 'licenses/THIRD-PARTY-NOTICES.md' },
       ],
@@ -156,9 +172,12 @@ async function main() {
   const files = await tree(directory)
   const bytes = (prefix) => files.filter((value) => value.name.startsWith(prefix)).reduce((total, file) => total + file.bytes, 0)
   assert(files.some((file) => file.name === 'resources/app.asar'))
-  const forbidden = /(\.(mkv|mp4|pdf|log)$|node_modules\/vite|ffplay\.exe|^resources\/default_app\.asar)/i
+  const forbidden = /(\.(mkv|mp4|mov|webm|avi|mpeg|mpg|m4v|pdf|log|map)$|node_modules\/vite|ffplay\.exe|^resources\/default_app\.asar)/i
   const archiveNames = listPackage(path.join(directory, 'resources', 'app.asar')).map((name) => name.replaceAll('\\', '/'))
   assert.deepEqual([...files.map(({ name }) => name), ...archiveNames].filter((name) => forbidden.test(name)), [])
+  for (const required of ['/backend/score-assets.cjs', '/electron/score-track.cjs', '/electron/score-output.cjs']) {
+    assert(archiveNames.includes(required), 'Missing desktop module ' + required)
+  }
   const archivedPackages = archiveNames.flatMap((name) => {
     const packageName = /^\/node_modules\/((?:@[^/]+\/)?[^/]+)\/package\.json$/.exec(name)
     return packageName ? [packageName[1]] : []
@@ -166,9 +185,11 @@ async function main() {
   assert.deepEqual(archivedPackages.sort(), [...runtimePackages].sort())
   const zipName = 'TabSnap-v' + version + '-win-x64.zip'
   const zip = path.join(out, zipName)
+  await copyFile(path.join(root, 'THIRD-PARTY-NOTICES.md'), path.join(out, 'THIRD-PARTY-NOTICES.md'))
+  const sourceCommit = run('git', ['rev-parse', 'HEAD'], true).trim()
   run(tar, ['-a', '-cf', zip, '-C', directory, '.'])
   const releaseStats = {
-    version, unpackedBytes: bytes(''), zipBytes: (await stat(zip)).size,
+    version, sourceCommit, unpackedBytes: bytes(''), zipBytes: (await stat(zip)).size,
     ffmpegBytes: bytes('resources/video-tools/'), asarBytes: bytes('resources/app.asar'),
     electronBytes: files.filter((file) => !file.name.startsWith('resources/') &&
       !['RELEASE-NOTES.md', 'LICENSE-TabSnap.txt'].includes(file.name)).reduce((total, file) => total + file.bytes, 0),
@@ -177,7 +198,8 @@ async function main() {
   }
   await writeFile(path.join(out, 'build-metrics.json'), JSON.stringify(releaseStats, null, 2))
   await writeFile(path.join(out, 'SHA256SUMS.txt'), [
-    await sha(zip) + '  ' + zipName, await sha(path.join(directory, 'TabSnap.exe')) + '  win-unpacked/TabSnap.exe', '',
+    await sha(zip) + '  ' + zipName, await sha(path.join(out, sourceName)) + '  ' + sourceName,
+    await sha(path.join(out, 'THIRD-PARTY-NOTICES.md')) + '  THIRD-PARTY-NOTICES.md', '',
   ].join('\n'))
   console.log(JSON.stringify(releaseStats, null, 2))
 }

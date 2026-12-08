@@ -1,17 +1,17 @@
 import { useState } from 'react'
 import { ArrowDown, ArrowUp, Camera, Check, Copy, Crop, ExternalLink, GripVertical, Images, ListChecks, MoreHorizontal, RotateCcw, Trash2, TriangleAlert } from 'lucide-react'
 import { clock, useI18n } from './i18n'
-import type { Enhancement, Sheet } from './types'
+import type { Sheet } from './types'
 import { IconButton } from './ui'
-import { ScoreImage } from './EnhancePanel'
+import { ScoreImage } from './ExportImages'
 
 export function SheetsPanel({ sheets, current, chosen, setChosen, jump, inspect, recrop, remove, reorder, capture, canCapture, locked,
-  duplicate, restore, edited, project, useRestored, linked }: {
+  duplicate, restore, linked }: {
   sheets: Sheet[]; current: string | null; chosen: Set<string>; setChosen: (value: Set<string>) => void
   jump: (sheet: Sheet) => void; inspect: (sheet: Sheet) => void; recrop: (sheet: Sheet) => void
   remove: (ids: string[]) => void; reorder: (id: string, target: string) => void; capture: () => void
   canCapture: boolean; locked: boolean
-  duplicate: (item: Sheet) => void; restore: (item: Sheet) => void; edited: Record<string, Enhancement>; project?: string; useRestored: boolean; linked: boolean
+  duplicate: (item: Sheet) => void; restore: (item: Sheet) => void; linked: boolean
 }) {
   const { t } = useI18n()
   const [drag, setDrag] = useState<string | null>(null)
@@ -64,12 +64,12 @@ export function SheetsPanel({ sheets, current, chosen, setChosen, jump, inspect,
           </div>
         </div>
         <button className="sheet-image" type="button" onClick={() => inspect(sheet)} aria-label={t('inspectSheet', { number: index + 1 })}>
-          <ScoreImage sheet={sheet} alt="" project={project} options={edited[sheet.id]} variant={useRestored} /><span><ExternalLink size={13} /></span>
+          <ScoreImage image={sheet.selectedExportImage} alt="" /><span><ExternalLink size={13} /></span>
         </button>
         <div className="sheet-bottom">
           {linked ? <button type="button" className="time-link" onClick={() => jump(sheet)} title={t('timeJump')}>{clock(sheet.time, true)}</button> :
             <span>{clock(sheet.time, true)}</span>}
-          <span>{sheet.source === 'manual' ? t('manual') : t('auto')}</span>
+          <span className={'image-version ' + sheet.selectedExportImage.kind}>{t('imageKind.' + sheet.selectedExportImage.kind)}</span>
         </div>
       </article>)}
     </div>
@@ -85,7 +85,7 @@ export function SheetsPanel({ sheets, current, chosen, setChosen, jump, inspect,
         <button autoFocus onClick={() => { inspect(item); setMenu(null) }}><ExternalLink size={15} />{t('viewOriginal')}</button>
         <button disabled={locked || !linked} onClick={() => { recrop(item); setMenu(null) }}><Crop size={15} />{t('recropInVideo')}</button>
         <button disabled={locked} onClick={() => { duplicate(item); setMenu(null) }}><Copy size={15} />{t('duplicateSheet')}</button>
-        <button disabled={locked || !(item.rootId || edited[item.id])} onClick={() => { restore(item); setMenu(null) }}><RotateCcw size={15} />{t('restoreSheet')}</button>
+        <button disabled={locked || !(item.rootId || item.enhancedImage)} onClick={() => { restore(item); setMenu(null) }}><RotateCcw size={15} />{t('restoreSheet')}</button>
         <button disabled={locked || menuIndex === 0} onClick={() => { reorder(item.id, sheets[menuIndex - 1].id); setMenu(null) }}><ArrowUp size={15} />{t('moveUp')}</button>
         <button disabled={locked || menuIndex === sheets.length - 1} onClick={() => { reorder(item.id, sheets[menuIndex + 1].id); setMenu(null) }}><ArrowDown size={15} />{t('moveDown')}</button>
         <button className="danger" disabled={locked} onClick={() => { remove([item.id]); setMenu(null) }}><Trash2 size={15} />{t('deleteSheet')}</button>

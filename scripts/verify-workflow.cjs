@@ -117,7 +117,7 @@ async function runWorkflow(page, { input, output, evidence, chooseVideo, savePdf
   const final = sheets().last()
   await final.getByLabel('需要检查').waitFor()
   await final.getByRole('button', { name: /查看片段.*的原始裁剪/ }).click()
-  const detail = page.getByRole('dialog', { name: '乐谱原始裁剪' })
+  const detail = page.getByRole('dialog', { name: /^(查看谱面版本|乐谱原始裁剪)$/ })
   assert.match(await detail.innerText(), /确认演奏是否已结束并回跳/)
   await button('完整视频帧').click()
   await detail.getByAltText('完整视频帧', { exact: true }).waitFor()

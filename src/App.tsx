@@ -2,7 +2,7 @@ import { client, desktop } from './client'
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { AlertCircle, ArrowDownToLine, Camera, Check, CheckCircle2, Crop, FileText, FolderOpen, Images, Languages, Merge, Minus, Redo2, ScanLine, ShieldCheck, Square, Undo2, X } from 'lucide-react'
 import defaults from '../shared/defaults.json'
-import { layoutSheets } from '../shared/layout.mjs'
+import { layoutSheets, normalizePdfOptions } from '../shared/layout.mjs'
 import { clock, errorKey, useI18n, type Locale } from './i18n'
 import { orderedSheets, PdfPreview, pdfGraphics } from './PdfPreview'
 import { ProjectPanel } from './ProjectPanel'
@@ -10,17 +10,22 @@ import { SheetsPanel } from './SheetsPanel'
 import { VideoPanel, type Player } from './VideoPanel'
 import { IconButton, Modal, Numeric } from './ui'
 import { SheetReview, StitchReview } from './ReviewDialogs'
-import { originalEnhancement } from './EnhancePanel'
+import { ScoreInspector } from './ScoreInspector'
+import { ExportImagesPanel } from './ExportImages'
+import { automaticImages, choiceFor, enhancementBase, imageRefs, selectScoreImage } from './scoreImages'
 import { canRememberVideo, chooseVideoReference, existingVideoReference, forgetVideo, rememberVideo } from './videoReference'
-import type { DesktopInfo, Detection, Enhancement, Extraction, Mode, Overrides, PdfOptions, Prepared, Project, ProjectData, Range, RegionResult, Roi, SavedProject, Sheet, Stats } from './types'
+import type { DesktopInfo, Detection, Enhancement, Extraction, ImageChoice, ImageSelection, Mode, Overrides, PdfOptions, Prepared, Project, ProjectData, Range, RegionResult, Roi, SavedProject, ScoreCandidate, ScoreImageRef, ScorePreview, Sheet, Stats } from './types'
 
-type Job = { token?: string; range: Range; replaced: string[]; received: boolean; project: string }
+type Job = { token?: string; range: Range; replaced: string[]; received: boolean; project: string; autoPrepare: boolean }
 type Status = 'idle' | 'starting' | 'running' | 'paused' | 'stopping' | 'done' | 'cancelled' | 'error'
 const initialExtraction = defaults.extraction as Extraction
 const initialPdf = defaults.pdf as PdfOptions
-type Arrangement = Prepared & { project: string; sources: Sheet[]; useRestored: boolean }
-type Edits = { sheets: Sheet[]; prepared: Arrangement | null; overrides: Overrides; enhancements: Record<string, Enhancement>; pdf: PdfOptions; useRestored: boolean }
+type Edits = { sheets: Sheet[]; prepared: Prepared | null; overrides: Overrides; pdf: PdfOptions; imageSelection: ImageSelection }
 const recentKey = 'tabsnap-active-project'
+
+function sameImages(a: ScoreImageRef[] | undefined, b: ScoreImageRef[]) {
+  return a?.length === b.length && b.every(({ sheet, image }, index) => a[index].sheet === sheet && a[index].image === image)
+}
 
 export default function App() {
   const { t, count, locale, setLocale, bytes } = useI18n()
@@ -48,12 +53,13 @@ export default function App() {
   const [range, setRange] = useState<Range | null>(null)
   const [test, setTest] = useState<Range | null>(null)
   const [pixelRegion, setPixelRegion] = useState<{ x: number; y: number; w: number; h: number } | null>(null)
-  const [prepared, setPrepared] = useState<Arrangement | null>(null)
+  const [prepared, setPrepared] = useState<Prepared | null>(null)
   const [preparing, setPreparing] = useState(false)
+  const [autoPrepare, setAutoPrepare] = useState(false)
   const [preferences, setPreferences] = useState(false)
   const [detection, setDetection] = useState<Detection | null>(null)
   const [detecting, setDetecting] = useState(false)
-  const [useRestored, setUseRestored] = useState(true)
+  const [imageSelection, setImageSelection] = useState<ImageSelection>(automaticImages)
   const [boundary, setBoundary] = useState<number | null>(null)
   const [revision, setRevision] = useState(0)
   const [overrides, setOverrides] = useState<Overrides>({})
@@ -63,7 +69,9 @@ export default function App() {
   const [region, setRegion] = useState<RegionResult | null>(null)
   const [candidate, setCandidate] = useState(0)
   const [recommending, setRecommending] = useState(false)
-  const [enhancements, setEnhancements] = useState<Record<string, Enhancement>>({})
+  const [scoreCandidates, setScoreCandidates] = useState<ScoreCandidate[]>([])
+  const [scorePreview, setScorePreview] = useState<ScorePreview | null>(null)
+  const [previewingScore, setPreviewingScore] = useState(false)
   const [past, setPast] = useState<Edits[]>([])
   const [future, setFuture] = useState<Edits[]>([])
   const [projects, setProjects] = useState<SavedProject[] | null>(null)
@@ -94,16 +102,24 @@ export default function App() {
   const effectiveMode = mode === 'auto' ? detection?.mode : mode
   const canAnalyze = canCapture && !active && !recrop && effectiveMode !== undefined && !['manual', 'unknown'].includes(effectiveMode)
   const locked = active || working || exporting || Boolean(opening)
-  const arranged = prepared?.sources === sheets && prepared.useRestored === useRestored ? prepared : null
-  const rows = arranged?.rows ?? sheets
+  const sources = useMemo(() => sheets.map((sheet) => selectScoreImage(sheet, imageSelection)), [sheets, imageSelection])
+  const sourceImages = useMemo(() => imageRefs(sources), [sources])
+  const arranged = prepared && sameImages(prepared.inputs, sourceImages) ? prepared : null
+  const rows = useMemo(() => arranged ? arranged.rows.map((sheet) => selectScoreImage(sheet, imageSelection)) : sources,
+    [arranged, sources, imageSelection])
   const pdfSheets = useMemo(() => orderedSheets(rows, pdf.order), [rows, pdf.order])
-  const editSheets = editMerged && arranged ? arranged.rows : sheets
+  const pdfImages = useMemo(() => imageRefs(pdfSheets), [pdfSheets])
+  const pdfOptions = useMemo(() => normalizePdfOptions(pdf), [pdf])
+  const layout = useMemo(() => layoutSheets(pdfSheets.map(({ id, selectedExportImage: { width, height } }) => ({ id, width, height })), pdfOptions),
+    [pdfSheets, pdfOptions])
+  const graphics = useMemo(() => pdfGraphics(pdfOptions, layout), [pdfOptions, layout])
+  const editSheets = arranged && !editMerged ? sources : pdfSheets
   const suggested = region?.candidates[candidate]
   const extractionRoi = recrop ? recrop.before : roi
   const snapshot = useMemo<ProjectData | undefined>(() => project ? ({
     name: projectName, roi: extractionRoi, mode, settings, detection, pdf, sheetIds: sheets.map(({ id }) => id),
-    prepared: arranged ?? undefined, overrides, enhancements, useRestored, time: restoreTime.current, view,
-  }) : undefined, [project, projectName, extractionRoi, mode, settings, detection, pdf, sheets, arranged, overrides, enhancements, useRestored, view])
+    prepared: arranged ?? undefined, overrides, imageSelection, time: restoreTime.current, view,
+  }) : undefined, [project, projectName, extractionRoi, mode, settings, detection, pdf, sheets, arranged, overrides, imageSelection, view])
   const dirty = snapshot !== savedSnapshot.current && Boolean(snapshot && (saved || roi || sheets.length))
   const hasSample = desktop ? system?.sample === true : true
 
@@ -116,7 +132,7 @@ export default function App() {
   }
 
   function resetHistory() { setPast([]); setFuture([]); originals.current = new Map() }
-  function editState(): Edits { return { sheets, prepared, overrides, enhancements, pdf, useRestored } }
+  function editState(): Edits { return { sheets, prepared, overrides, pdf, imageSelection } }
   function checkpoint() {
     setPast((entries) => [...entries.slice(-23), editState()])
     setFuture([])
@@ -128,13 +144,13 @@ export default function App() {
     if (direction === 'undo') { setPast(past.slice(0, -1)); setFuture([...future, editState()]) }
     else { setFuture(future.slice(0, -1)); setPast([...past, editState()]) }
     setSheets(item.sheets); setPrepared(item.prepared); setOverrides(item.overrides)
-    setEnhancements(item.enhancements); setPdf(item.pdf); setUseRestored(item.useRestored)
+    setPdf(item.pdf); setImageSelection(item.imageSelection); setEditMerged(Boolean(item.prepared))
     setChosen(new Set()); setCurrent(null); setBoundary(null)
   }
 
   function changeRoi(next: Roi | null) {
     setRoi(next)
-    if (!recrop) { setRegion(null); setDetection(null) }
+    if (!recrop) { setRegion(null); setDetection(null); setScoreCandidates([]) }
   }
 
   async function getRegion(id: string, navigate: boolean) {
@@ -166,7 +182,8 @@ export default function App() {
       setProjectName(result.name.replace(/\.[^.]+$/, ''))
       resetHistory()
       setPrepared(null)
-      setEnhancements({})
+      setImageSelection(automaticImages)
+      setAutoPrepare(false)
       setProject(result)
       setSheets(result.sheets)
       setRoi(result.roi)
@@ -176,10 +193,10 @@ export default function App() {
       setRecrop(null)
       setState('idle')
       setStats(null)
+      setScoreCandidates([])
       setRange(null)
       setMode('pages')
       setDetection(null)
-      setUseRestored(true)
       setOverrides({})
       setView('extract')
       setPdf(initialPdf)
@@ -231,13 +248,14 @@ export default function App() {
       } catch (cause) { error(cause) }
       resetHistory()
       for (const sheet of opened.originals ?? []) originals.current.set(sheet.id, sheet)
-      setProject(opened); setProjectName(data.name); setRoi(data.roi); setMode(data.mode); setSettings(data.settings)
-      setSheets(opened.sheets); setDetection(data.detection); setPdf(data.pdf); setUseRestored(data.useRestored)
-      setEnhancements(data.enhancements); setOverrides(data.overrides); setSaved(result.saved); setView(data.view)
-      setPrepared(data.prepared ? { ...data.prepared, project: opened.id, sources: opened.sheets, useRestored: data.useRestored } : null)
+      setProject(opened); setProjectName(data.name); setRoi(data.roi); setMode(data.mode); setSettings({ ...initialExtraction, ...data.settings })
+      setScoreCandidates([])
+      setSheets(opened.sheets); setDetection(data.detection); setPdf(data.pdf); setImageSelection(data.imageSelection ?? automaticImages)
+      setAutoPrepare(false); setOverrides(data.overrides); setSaved(result.saved); setView(data.view)
+      setPrepared(data.prepared ?? null); setEditMerged(Boolean(data.prepared))
       seek(data.time)
       setProjects(null); setRegion(null); setRecrop(null); setChosen(new Set()); setCurrent(null); setDraw(false)
-      setState('idle'); setStats(null); setRange(null); setEditMerged(false); setSaveError(false)
+      setState('idle'); setStats(null); setRange(null); setSaveError(false)
       savedSnapshot.current = data
       localStorage.setItem(recentKey, key)
     } catch (cause) { error(cause); localStorage.removeItem(recentKey) }
@@ -247,8 +265,7 @@ export default function App() {
   async function saveProject(name = projectName, quiet = false) {
     if (!project || !snapshot || active || opening || !name.trim()) return false
     if (savePromise.current) return savePromise.current
-    const data = { ...snapshot, name: name.trim(), time: restoreTime.current, prepared: arranged ?
-      { rows: arranged.rows, joins: arranged.joins, uncertain: arranged.uncertain, layoutReview: arranged.layoutReview } : undefined }
+    const data = { ...snapshot, name: name.trim(), time: restoreTime.current }
     setSaveError(false)
     setSaving(true)
     const task = client.saveProject({ id: project.id, key: saved?.id, data }).then((result) => {
@@ -284,7 +301,8 @@ export default function App() {
       localStorage.removeItem(recentKey)
       savedSnapshot.current = undefined
       setProject(null); setProjects(null); setSaved(null); setProjectName(''); setSheets([]); setRoi(null)
-      setPrepared(null); setEnhancements({}); setOverrides({}); resetHistory(); setDetection(null); setRegion(null)
+      setScoreCandidates([])
+      setPrepared(null); setAutoPrepare(false); setImageSelection(automaticImages); setOverrides({}); resetHistory(); setDetection(null); setRegion(null)
       setMode('pages'); setSettings(initialExtraction); setPdf(initialPdf); setView('extract')
       setStats(null); setRange(null); setState('idle'); setChosen(new Set()); setRecrop(null); setCurrent(null); setSaveError(false)
       seek(0)
@@ -356,7 +374,10 @@ export default function App() {
     const running = job.current
     if (!running || (running.token && running.token !== event.token)) return
     if (event.type === 'progress') {
-      setStats({ time: event.time, frames: event.frames, extracted: event.extracted, duplicates: event.duplicates })
+      setStats({ time: event.time, frames: event.frames, extracted: event.extracted, duplicates: event.duplicates,
+        noScore: event.noScore, uncertain: event.uncertain })
+    } else if (event.type === 'candidate') {
+      setScoreCandidates((items) => [...items, event.candidate])
     } else if (event.type === 'sheet') {
       const replace = !running.received
       running.received = true
@@ -370,13 +391,10 @@ export default function App() {
         setChosen((ids) => new Set([...ids].filter((id) => !running.replaced.includes(id))))
         setCurrent(null)
       }
-    } else if (event.type === 'revision') {
-      setSheets((items) => items.map((item) => item.id === event.id ? {
-        ...item, flags: event.flags, recoveredUrl: event.recoveredUrl,
-      } : item))
     } else {
       job.current = null
       setState(event.type)
+      if (event.type === 'done' && running.autoPrepare) setAutoPrepare(true)
       if (event.type === 'error') error(event.code || 'ANALYSIS_FAILED')
     }
   }), [])
@@ -386,11 +404,8 @@ export default function App() {
   }
 
   useEffect(() => {
-    if (prepared && !arranged) {
-      if (prepared.sources !== sheets) setOverrides({})
-      clearPrepared()
-    }
-  }, [prepared, arranged])
+    if (prepared && !arranged && !preparing) clearPrepared()
+  }, [prepared, arranged, preparing])
 
   async function detectStyle(selected = roi) {
     if (locked || !project?.videoUrl || !selected) return
@@ -402,23 +417,38 @@ export default function App() {
     finally { setDetecting(false); setWorking(false) }
   }
 
+  async function openScorePreview(at?: number) {
+    if (locked || recommending || !project?.videoUrl || !roi || recrop) return
+    player.current?.pause()
+    const position = at ?? player.current?.time() ?? time
+    if (at !== undefined) seek(at)
+    setWorking(true)
+    setPreviewingScore(true)
+    setNotice(null)
+    try {
+      const result = await client.scorePreview({ id: project.id, roi, options: settings, time: position })
+      setScorePreview(result)
+    } catch (cause) { error(cause) }
+    finally { setWorking(false); setPreviewingScore(false) }
+  }
+
   function changeMode(next: Mode) {
     setMode(next)
     if (next === 'cursor') setSettings((before) => ({ ...before, recoverCursor: true, ignoreCursor: true }))
   }
 
-  async function preparePdf(nextOverrides = overrides) {
+  async function preparePdf(nextOverrides = overrides, selection = imageSelection, saveCheckpoint = true) {
     if (!project || sheets.length < 2 || locked) return
     setPreparing(true)
     setWorking(true)
     setNotice(null)
     setAlignIssue('')
     try {
-      const result = await client.prepare({ id: project.id, ids: sheets.map((sheet) => sheet.id), options: settings,
-        overrides: nextOverrides, useRestored })
-      checkpoint()
+      const images = imageRefs(sheets.map((sheet) => selectScoreImage(sheet, selection)))
+      const result = await client.prepare({ id: project.id, images, options: settings, overrides: nextOverrides })
+      if (saveCheckpoint) checkpoint()
       setOverrides(nextOverrides)
-      setPrepared({ ...result, project: project.id, sources: sheets, useRestored })
+      setPrepared(result)
       setEditMerged(true)
       setRevision((value) => value + 1)
       if (result.uncertain) {
@@ -431,12 +461,30 @@ export default function App() {
     finally { setPreparing(false); setWorking(false) }
   }
 
+  useEffect(() => {
+    if (!autoPrepare || locked) return
+    setAutoPrepare(false)
+    void preparePdf(overrides, imageSelection, false)
+  }, [autoPrepare, locked])
+
+  function chooseImage(choice: ImageChoice, id?: string) {
+    if (locked) return
+    const next = id ? { ...imageSelection, choices: { ...imageSelection.choices, [id]: choice } } : { preference: choice, choices: {} }
+    if (JSON.stringify(next) === JSON.stringify(imageSelection)) return
+    checkpoint()
+    setImageSelection(next)
+    if (arranged && !sameImages(arranged.inputs, imageRefs(sheets.map((sheet) => selectScoreImage(sheet, next))))) {
+      void preparePdf(overrides, next, false)
+    }
+  }
+
   async function startAnalysis(testRange?: Range) {
     if (!canAnalyze || !project || !roi || !effectiveMode || effectiveMode === 'unknown' || job.current) return
     const bounds = testRange ?? { start: 0, end: project.duration }
     if (bounds.end - bounds.start < 0.14) return error('RANGE_SHORT')
     const run = { range: bounds, received: false, replaced: sheets.filter((item) =>
-      item.source === 'auto' && item.time >= bounds.start && item.time < bounds.end).map((item) => item.id), project: project.id } as Job
+      item.source === 'auto' && item.time >= bounds.start && item.time < bounds.end).map((item) => item.id),
+      project: project.id, autoPrepare: !testRange && effectiveMode === 'viewport' } as Job
     checkpoint()
     job.current = run
     player.current?.pause()
@@ -444,12 +492,12 @@ export default function App() {
     setIsTest(Boolean(testRange))
     setNotice(null)
     setRange(bounds)
+    setScoreCandidates([])
+    setAutoPrepare(false)
     setStats({ time: bounds.start, frames: 0, extracted: 0, duplicates: 0 })
     setState('starting')
     try {
-      run.token = await client.analyze({ id: project.id, roi, options: { ...settings, mode: effectiveMode,
-        recoverCursor: effectiveMode !== 'scroll' && (settings.recoverCursor || (mode === 'auto' && effectiveMode === 'cursor')),
-      }, range: bounds })
+      run.token = await client.analyze({ id: project.id, roi, options: { ...settings, mode: effectiveMode }, range: bounds })
       if (job.current === run) setState('running')
     } catch (reason) {
       job.current = null
@@ -482,7 +530,7 @@ export default function App() {
         ? await client.recrop({ id: project.id, sheet: recrop.sheet.id, roi })
         : await client.capture({ id: project.id, time: at, roi, options: settings })
       checkpoint()
-      if (recrop) replaceSheet(recrop.sheet, sheet)
+      if (recrop) replaceSheets([[recrop.sheet, sheet]])
       else setSheets((items) => [...items, sheet])
       setCurrent(sheet.id)
       if (recrop) {
@@ -509,13 +557,21 @@ export default function App() {
     else setSheets(update)
   }
 
-  function replaceSheet(before: Sheet, after: Sheet, merged = view === 'edit' && editMerged) {
-    originals.current.set(before.id, before)
-    changeEditSheets((items) => items.map((item) => item.id === before.id ? after : item), merged)
-    setEnhancements((items) => items[before.id] ? { ...items, [after.id]: items[before.id] } : items)
-    if (pdf.order?.includes(before.id) || pdf.rows?.[before.id]) setPdf((options) => ({
-      ...options, order: options.order?.map((id) => id === before.id ? after.id : id),
-      rows: options.rows?.[before.id] ? { ...options.rows, [after.id]: options.rows[before.id] } : options.rows,
+  function replaceSheets(replacements: [Sheet, Sheet][], merged = view === 'edit' && editMerged, choose?: ImageChoice) {
+    for (const [before] of replacements) originals.current.set(before.id, before)
+    const ids = new Map(replacements.map(([before, after]) => [before.id, after]))
+    changeEditSheets((items) => items.map((item) => ids.get(item.id) ?? item), merged)
+    setImageSelection((previous) => {
+      const choices = { ...previous.choices }
+      for (const [before, after] of replacements) {
+        if (choose || choices[before.id]) choices[after.id] = choose === 'enhanced' && !after.enhancedImage ? 'auto' : choose ?? choices[before.id]
+        if (after.id !== before.id) delete choices[before.id]
+      }
+      return { ...previous, choices }
+    })
+    setPdf((options) => ({
+      ...options, order: options.order?.map((id) => ids.get(id)?.id ?? id),
+      rows: options.rows && Object.fromEntries(Object.entries(options.rows).map(([id, row]) => [ids.get(id)?.id ?? id, row])),
     }))
   }
 
@@ -532,7 +588,7 @@ export default function App() {
   function reorder(id: string, target: string) {
     if (locked || id === target) return
     checkpoint()
-    changeEditSheets((items) => {
+    const move = <T extends { id: string }>(items: T[]) => {
       const from = items.findIndex((item) => item.id === id)
       const to = items.findIndex((item) => item.id === target)
       if (from < 0 || to < 0) return items
@@ -540,7 +596,11 @@ export default function App() {
       const [moved] = sorted.splice(from, 1)
       sorted.splice(to, 0, moved)
       return sorted
-    })
+    }
+    changeEditSheets(move)
+    if (view === 'edit' && (!arranged || editMerged) && pdf.order) {
+      setPdf({ ...pdf, order: move(editSheets).map(({ id }) => id) })
+    }
   }
 
   async function duplicate(sheet: Sheet) {
@@ -554,7 +614,14 @@ export default function App() {
         next.splice(next.findIndex((item) => item.id === sheet.id) + 1, 0, copy)
         return next
       })
-      if (enhancements[sheet.id]) setEnhancements({ ...enhancements, [copy.id]: enhancements[sheet.id] })
+      if (imageSelection.choices[sheet.id]) setImageSelection((previous) => ({
+        ...previous, choices: { ...previous.choices, [copy.id]: previous.choices[sheet.id] },
+      }))
+      if (view === 'edit' && (!arranged || editMerged) && pdf.order) {
+        const order = editSheets.map(({ id }) => id)
+        order.splice(order.indexOf(sheet.id) + 1, 0, copy.id)
+        setPdf({ ...pdf, order })
+      }
       setCurrent(copy.id)
     } catch (cause) { error(cause) }
     finally { setWorking(false) }
@@ -567,7 +634,7 @@ export default function App() {
       const result = await client.imageCrop({ id: project.id, sheet: sheet.id, roi: rect })
       if (result.id === sheet.id) { setNotice({ key: 'noImageCrop' }); return }
       checkpoint()
-      replaceSheet(sheet, result)
+      replaceSheets([[sheet, result]])
       setInspect(result)
     } catch (cause) { error(cause) }
     finally { setWorking(false) }
@@ -576,6 +643,7 @@ export default function App() {
   async function restoreSheet(sheet: Sheet) {
     const original = originals.current.get(sheet.rootId ?? '')
     if (!project || locked) return
+    if (!original) { chooseImage('original', sheet.id); return }
     try {
       let restored = original
       if (original && (view === 'edit' ? editSheets : sheets).some((item) => item.id === original.id)) {
@@ -584,30 +652,25 @@ export default function App() {
       }
       checkpoint()
       if (restored) {
-        replaceSheet(sheet, restored)
+        replaceSheets([[sheet, restored]], undefined, 'original')
         if (inspect) setInspect(restored)
       }
-      setEnhancements((items) => {
-        const next = { ...items }
-        delete next[sheet.id]
-        if (restored) delete next[restored.id]
-        return next
-      })
     } catch (cause) { error(cause) }
     finally { setWorking(false) }
   }
 
-  function applyEnhancement(sheet: Sheet, options: Enhancement, all: boolean) {
-    checkpoint()
-    setEnhancements((before) => {
-      const next = { ...before }
-      for (const id of all ? [...sheets, ...rows].map((item) => item.id) : [sheet.id]) {
-        if (JSON.stringify(originalEnhancement) === JSON.stringify(options)) delete next[id]
-        else next[id] = options
-      }
-      return next
-    })
-    setInspect(null)
+  async function applyEnhancement(sheet: Sheet, options: Enhancement, all: boolean) {
+    if (!project || locked) return
+    const targets = all ? (view === 'edit' ? editSheets : sources) : [sheet]
+    setWorking(true)
+    try {
+      const results = await client.applyEnhancement({ id: project.id, options,
+        images: targets.map((item) => ({ sheet: item.id, image: enhancementBase(item).id })) })
+      checkpoint()
+      replaceSheets(targets.map((item, index) => [item, results[index]]), undefined, 'enhanced')
+      setInspect(null)
+    } catch (cause) { error(cause) }
+    finally { setWorking(false) }
   }
 
   async function exportFile() {
@@ -615,10 +678,8 @@ export default function App() {
     if (view !== 'pdf') { selectView('pdf'); return }
     setExporting(true)
     try {
-      const layout = layoutSheets(pdfSheets, pdf)
       const result = await client.exportPdf({
-        id: project.id, ids: pdfSheets.map((item) => item.id), options: pdf,
-        graphics: pdfGraphics(pdf, layout), useRestored, enhancements,
+        id: project.id, images: pdfImages, options: pdfOptions, graphics, layout,
       })
       if (result) setNotice({ key: 'exported', values: { name: result.name, pages: result.pages } })
     } catch (reason) { error(reason) }
@@ -687,19 +748,18 @@ export default function App() {
     stopping: t('cancelling'), done: t('done'), cancelled: t('cancelled'), error: t('failed'),
   }[state])
   const percent = stats && range ? Math.min(100, Math.max(0, Math.round((stats.time - range.start) * 100 / (range.end - range.start)))) : 0
-  const editControls = <SheetsPanel sheets={view === 'edit' ? editSheets : sheets} current={current} chosen={chosen} setChosen={setChosen}
+  const reviewSheet = inspect && ([...editSheets, ...sources].find(({ id }) => id === inspect.id) ?? inspect)
+  const editControls = <SheetsPanel sheets={view === 'edit' ? editSheets : sources} current={current} chosen={chosen} setChosen={setChosen}
     jump={jump} inspect={setInspect} recrop={beginRecrop} remove={remove} reorder={reorder} duplicate={(item) => void duplicate(item)}
-    restore={(item) => void restoreSheet(item)} edited={enhancements} project={project?.id} useRestored={useRestored}
+    restore={(item) => void restoreSheet(item)}
     linked={Boolean(project?.videoUrl && (view !== 'edit' || !editMerged))}
     capture={() => { if (view === 'edit') selectView('extract'); else void captureSheet() }}
     canCapture={canCapture && !recrop} locked={locked || recommending} />
+  const exportImages = <ExportImagesPanel rows={pdfSheets} sources={sources} selection={imageSelection}
+    chooseAll={(choice) => chooseImage(choice)} locked={locked} />
   const alignment = <div className="alignment-controls phase4-alignment">
     <button type="button" className="button secondary" disabled={sheets.length < 2 || locked} onClick={() => void preparePdf()}>
       <Merge size={15} />{preparing ? t('aligning') : t('align')}</button>
-    {sheets.some((sheet) => sheet.recoveredUrl) && <label className="variant-toggle">
-      <input type="checkbox" disabled={locked} checked={useRestored} onChange={(event) => {
-        checkpoint(); setUseRestored(event.target.checked)
-      }} />{t('showRestored')}</label>}
     {arranged && <>
       <p className="panel-note">{t('rowCount', { count: arranged.rows.length })}{arranged.uncertain ? ' · ' + t('uncertainCount', { count: arranged.uncertain }) : ''}</p>
       {arranged.layoutReview > 0 && <p className="panel-note">{t('layoutReview')}</p>}
@@ -759,6 +819,8 @@ export default function App() {
         <ProjectPanel project={project} settings={settings} setSettings={setSettings} restore={() => setSettings(initialExtraction)}
           mode={mode} setMode={changeMode} opening={Boolean(opening) || working || exporting}
           detection={detection} detecting={detecting} detect={() => void detectStyle()} canDetect={Boolean(project && roi && !locked && !recrop)}
+          preview={(at) => void openScorePreview(at)} previewing={previewingScore} scoreCandidates={scoreCandidates}
+          canPreview={Boolean(project?.videoUrl && roi && !locked && !recommending && !recrop)}
           linked={Boolean(project?.videoUrl)} relink={(file) => void relink(file)} recommending={recommending} native={Boolean(desktop)}
           recommend={() => { if (project?.videoUrl && !locked && !recommending) void getRegion(project.id, false) }}
           recommendation={region ? { total: region.candidates.length, current: candidate, support: suggested?.support ?? 0, sampled: region.sampled } : null}
@@ -802,15 +864,17 @@ export default function App() {
             </div>
             {arranged && <label className="field"><span>{t('editSource')}</span><select value={editMerged ? 'merged' : 'captured'} onChange={(event) => {
               setEditMerged(event.target.value === 'merged'); setChosen(new Set())
-            }}><option value="captured">{t('rawCrop')}</option><option value="merged">{t('mergedScores')}</option></select></label>}
+            }}><option value="captured">{t('capturedScores')}</option><option value="merged">{t('exportRows')}</option></select></label>}
+            {exportImages}
             {alignment}
             <p className="panel-note">{t('editInstructions')}</p>
             <button className="button secondary" type="button" onClick={() => selectView('extract')}>{t('goVideo')}</button>
           </div>
         </aside>
         {editControls}
-      </div> : <PdfPreview sheets={rows} settings={pdf} setSettings={setPdf} checkpoint={checkpoint} project={project?.id} enhancements={enhancements}
-        useRestored={useRestored} locked={locked} alignment={alignment} />}
+      </div> : <PdfPreview sheets={pdfSheets} settings={pdf} layout={layout} graphics={graphics} setSettings={setPdf} checkpoint={checkpoint}
+        selection={imageSelection} chooseImage={(id, choice) => chooseImage(choice, id)} locked={locked}
+        sourceControls={exportImages} alignment={alignment} />}
     </main>
     <footer className="app-footer" aria-label={t('analysisStatus')}>
       <span className={'app-status ' + (state === 'error' ? 'error' : '')}><i className={active || opening || recommending ? 'busy' : ''} />{status}</span>
@@ -819,21 +883,25 @@ export default function App() {
         <span className="status-progress"><progress value={percent} max={100} aria-label={t('analysisProgress')} />{percent}%</span>
         <span>{t('timeAnalyzed', { time: clock(stats.time) })}</span><span>{t('framesAnalyzed', { count: stats.frames })}</span>
         <span>{t('extractedCount', { count: stats.extracted })}</span><span>{t('duplicateCount', { count: stats.duplicates })}</span>
+        {Boolean(stats.noScore) && <span>{t('noScoreCount', { count: stats.noScore! })}</span>}
       </>}
-      <span className="footer-right">{count('sheetCount', sheets.length)}<span className="footer-divider" />{project ? t('localProject') : 'TabSnap'}</span>
+      <span className="footer-right">{count('sheetCount', view === 'pdf' ? pdfSheets.length : view === 'edit' ? editSheets.length : sheets.length)}
+        <span className="footer-divider" />{project ? t('localProject') : 'TabSnap'}</span>
     </footer>
     {notice && <div role={notice.error ? 'alert' : 'status'} className={'toast ' + (notice.error ? 'error' : '')}>
       {notice.error ? <AlertCircle size={18} /> : <CheckCircle2 size={18} />}
       <span>{notice.key === 'exported' ? t('exported', { name: notice.values!.name, pages: count('pageCount', Number(notice.values!.pages)) }) : t(notice.key, notice.values)}</span>
       <IconButton label={t('dismissMessage')} onClick={() => setNotice(null)}><X size={15} /></IconButton>
     </div>}
-    {inspect && project && <SheetReview key={inspect.id} sheet={editSheets.find(({ id }) => id === inspect.id) ?? inspect} project={project.id}
-      locked={locked} video={Boolean(project.videoUrl)} canRecrop={view !== 'edit' || !editMerged} enhancement={enhancements[inspect.id]} variant={useRestored}
-      duplicate={() => { void duplicate(inspect); setInspect(null) }} restore={() => void restoreSheet(inspect)}
-      crop={(rect) => void cropImage(inspect, rect)} enhance={(options, all) => applyEnhancement(inspect, options, all)}
-      close={() => setInspect(null)} jump={() => { jump(inspect); setInspect(null) }} recrop={() => beginRecrop(inspect)} />}
+    {reviewSheet && project && <SheetReview key={reviewSheet.id} sheet={reviewSheet} project={project.id}
+      locked={locked} video={Boolean(project.videoUrl && reviewSheet.originalImage.kind !== 'stitched')} canRecrop={view !== 'edit' || !editMerged}
+      choice={choiceFor(reviewSheet, imageSelection)} choose={(choice) => chooseImage(choice, reviewSheet.id)} chooseAll={(choice) => chooseImage(choice)}
+      duplicate={() => { void duplicate(reviewSheet); setInspect(null) }} restore={() => void restoreSheet(reviewSheet)}
+      crop={(rect) => void cropImage(reviewSheet, rect)} enhance={(options, all) => void applyEnhancement(reviewSheet, options, all)}
+      close={() => setInspect(null)} jump={() => { jump(reviewSheet); setInspect(null) }} recrop={() => beginRecrop(reviewSheet)} />}
+    {scorePreview && <ScoreInspector preview={scorePreview} close={() => setScorePreview(null)} />}
     {boundary !== null && arranged?.joins[boundary] && <StitchReview key={revision + ':' + boundary}
-      joins={arranged.joins} index={boundary} setIndex={(next) => { setAlignIssue(''); setBoundary(next) }} sheets={sheets}
+      joins={arranged.joins} index={boundary} setIndex={(next) => { setAlignIssue(''); setBoundary(next) }} sheets={sources}
       busy={preparing} issue={alignIssue} close={() => setBoundary(null)} apply={(id, override) => {
         const next = { ...overrides }
         if (override) next[id] = override

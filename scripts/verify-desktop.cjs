@@ -12,7 +12,7 @@ const { version } = require('../package.json')
 const root = path.join(__dirname, '..')
 const evidence = path.join(root, 'output', 'phase5-validation')
 const buttons = (page) => (name) => page.getByRole('button', { name, exact: true })
-const appDir = path.join(root, 'release', 'desktop')
+const appDir = path.join(root, 'release', 'desktop', 'v' + version)
 const source = path.resolve(process.argv[2] || path.join(root, '花之舞.mkv'))
 const output = path.resolve(process.argv[3] || path.join(root, 'output', '花之舞_Phase5.pdf'))
 const windows = process.env.SystemRoot || 'C:\\Windows'

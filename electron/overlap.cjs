@@ -209,6 +209,38 @@ function labelInk(frame, lines, x) {
   return { count, left }
 }
 
+function clearWrapColumns(frame, lines) {
+  const { width, height, gray, rows } = frame
+  const spacing = lines[1] - lines[0]
+  const noteTop = lines[0] - spacing * 0.28
+  const occupied = new Uint8Array(width)
+  const notes = new Uint8Array(width)
+  for (let y = 1; y < height - 1; y++) {
+    // A staff line is expected to continue through a wrap; other marks need space.
+    if (rows[y] > width * 0.94 || lines.some((line) => Math.abs(line - y) <= 1)) continue
+    for (let x = 0; x < width; x++) {
+      if (gray[y * width + x] >= 181) continue
+      occupied[x] = 1
+      if (y >= noteTop) notes[x] = 1
+    }
+  }
+  return { occupied, notes }
+}
+
+function wrapBeforeBar(image, lines, x, label, clear) {
+  const spacing = lines[1] - lines[0]
+  const halfGap = Math.max(2, Math.round(spacing * 0.24))
+  const latest = Math.min(label.left - 3, x - Math.round(image.width * 0.006))
+  const earliest = Math.max(halfGap, x - Math.round(spacing * 2.5))
+  const beforeBar = x - Math.max(2, Math.round(spacing * 0.14))
+  for (let cut = latest; cut >= earliest; cut--) {
+    // Moving a wrap back to clear a chord label must keep the previous measure intact.
+    if (clear.notes.subarray(cut, beforeBar).includes(1)) break
+    if (!clear.occupied.subarray(cut - halfGap, cut + halfGap + 1).includes(1)) return cut
+  }
+  return null
+}
+
 function rightEdge(frame, lines) {
   const { gray, width } = frame
   if (!lines.length) return width
@@ -254,10 +286,16 @@ function rowBoundaries(segment, endLimit) {
   const end = endLimit ?? last.x + rightEdge(last.image, last.lines)
   const candidates = segment.flatMap(({ image, lines, x, scale = 1 }) => {
     if (!lines.length) return []
-    return barPositions(image, lines).map((column) => {
+    const spacing = lines[1] - lines[0]
+    const clear = clearWrapColumns(image, lines)
+    return barPositions(image, lines).flatMap((column) => {
       const label = labelInk(image, lines, column)
-      const labelExtendsLeft = column - label.left >= (lines[1] - lines[0]) * 0.11
-      return { bar: Math.round(x + column * scale), cut: Math.round(x + label.left * scale - 3), labeled: label.count >= 9 && labelExtendsLeft }
+      const cut = wrapBeforeBar(image, lines, column, label, clear)
+      if (cut === null) return []
+      const labelWidth = column - label.left
+      const labeled = labelWidth >= spacing * 0.11 && labelWidth < spacing * 0.76
+        && label.count >= Math.max(6, spacing * 0.3) && label.count < spacing ** 2 * 0.25
+      return [{ bar: Math.round(x + column * scale), cut: Math.round(x + cut * scale), labeled }]
     })
   }).sort((a, b) => a.bar - b.bar)
   const printed = candidates.filter(({ labeled }) => labeled)
@@ -266,7 +304,7 @@ function rowBoundaries(segment, endLimit) {
   let lastBar = -100
   for (const { bar, cut } of matchingBars) {
     if (bar - lastBar >= Math.max(16, frameWidth * 0.019) && bar > frameWidth * 0.3 && bar < end - frameWidth * 0.3) {
-      cuts.push(Math.min(cut, bar - Math.round(frameWidth * 0.006)))
+      cuts.push(cut)
     }
     lastBar = bar
   }

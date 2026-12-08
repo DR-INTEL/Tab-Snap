@@ -4,10 +4,13 @@ const { mkdir, mkdtemp, readFile, rm, stat, writeFile } = require('node:fs/promi
 const path = require('node:path')
 const { test } = require('node:test')
 const { PNG } = require('pngjs')
+const { PDFDocument, PDFName, decodePDFRawStream } = require('pdf-lib')
 const { staffRegions } = require('../electron/region.cjs')
 const { trimBlank, imageFilters, processImage } = require('../electron/images.cjs')
 const { binaries } = require('../electron/video.cjs')
 const { createProjectStore } = require('../backend/projects.cjs')
+const { createWorkspace } = require('../backend/workspace.cjs')
+const defaults = require('../shared/defaults.json')
 
 test('staff recognition handles upper, side-by-side and full-frame panels in both polarities', () => {
   const width = 640
@@ -84,4 +87,58 @@ test('project autosave is compact, restores its registered assets and deletes on
   await store.delete(saved.id)
   assert.deepEqual(await store.list(), [])
   assert.equal(String(await readFile(file)), 'immutable score bytes')
+})
+
+test('a reopened project exports exactly the requested full-resolution image and preview layout', async (context) => {
+  await mkdir('tmp', { recursive: true })
+  const folder = await mkdtemp(path.resolve('tmp', 'export-images-'))
+  const store = createProjectStore(path.join(folder, 'projects'))
+  const file = path.join(folder, 'score.pdf')
+  const workspace = await createWorkspace({ temp: folder, projectStore: store, mediaAddress: (key) => '/asset/' + key,
+    choosePdf: async () => ({ file }), tools: binaries(), emit: () => {} })
+  context.after(async () => {
+    await workspace.close()
+    await rm(folder, { recursive: true, force: true })
+  })
+  const variants = new Map()
+  async function asset(shade, width = 20, height = 8) {
+    const id = randomUUID()
+    const filename = path.join(folder, id + '.png')
+    const png = new PNG({ width, height })
+    for (let i = 0; i < png.data.length; i += 4) {
+      png.data.fill(shade, i, i + 3)
+      png.data[i + 3] = 255
+    }
+    await writeFile(filename, PNG.sync.write(png))
+    variants.set(id, { file: filename })
+    return { id, width, height }
+  }
+  const base = await asset(101)
+  const cleaned = await asset(220)
+  const enhanced = await asset(180)
+  const analysis = await asset(40, 10, 4)
+  const imageSelection = { preference: 'cleaned', choices: {} }
+  const saved = await store.save(undefined, { name: 'Image selection', sheetIds: [base.id], imageSelection }, {
+    name: 'sample.mkv', width: 640, height: 360, duration: 10, fps: 30,
+  }, [{ ...base, path: variants.get(base.id).file, format: 'png', cleanedImage: cleaned, enhancedImage: enhanced, analysisImage: analysis }], variants)
+  const { project, data } = await workspace.call('openProject', { key: saved.id })
+  assert.deepEqual(data.imageSelection, imageSelection)
+  const [sheet] = project.sheets
+  assert.equal(sheet.cleanedImage.id, cleaned.id)
+  assert.equal(sheet.selectedExportImage.id, cleaned.id)
+  assert.equal(sheet.enhancedImage.id, enhanced.id)
+  assert.equal(sheet.analysisImage.id, analysis.id)
+  const { layoutSheets, normalizePdfOptions } = await import('../shared/layout.mjs')
+  const options = normalizePdfOptions(defaults.pdf)
+  const layout = layoutSheets([base], options)
+  const payload = (image) => ({ id: project.id, images: [{ sheet: base.id, image: image.id }], options, layout })
+  for (const [image, expected] of [[cleaned, 220], [base, 101], [enhanced, 180]]) {
+    assert.equal((await workspace.call('export', payload(image))).pages, 1)
+    const pdf = await PDFDocument.load(await readFile(file))
+    const objects = pdf.getPage(0).node.Resources().lookup(PDFName.of('XObject'))
+    const [score] = objects.keys()
+    assert.equal(decodePDFRawStream(objects.lookup(score)).decode()[0], expected)
+  }
+  await assert.rejects(workspace.call('export', payload(analysis)), /IMAGE_MISSING/)
+  await assert.rejects(workspace.call('export', { ...payload(cleaned), layout: { ...layout, pages: [] } }), /PDF_LAYOUT_CHANGED/)
 })

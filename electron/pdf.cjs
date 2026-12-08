@@ -3,9 +3,9 @@ const { randomUUID } = require('node:crypto')
 const path = require('node:path')
 const { PDFDocument, StandardFonts, rgb } = require('pdf-lib')
 
-async function exportPdf(sheets, settings, output, decoration = {}) {
+async function exportPdf(sheets, settings, output, decoration = {}, layout) {
   const { layoutSheets } = await import('../shared/layout.mjs')
-  const { width, height, margin, contentWidth, labels, pages } = layoutSheets(sheets, settings)
+  const { width, height, margin, contentWidth, labels, pages } = layout ?? layoutSheets(sheets, settings)
   const document = await PDFDocument.create()
   const font = await document.embedFont(StandardFonts.Helvetica)
   const bold = await document.embedFont(StandardFonts.HelveticaBold)

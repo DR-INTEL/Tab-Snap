@@ -1,6 +1,21 @@
 const points = 72 / 25.4
 const bounded = (value, low, high, fallback) => Number.isFinite(value) ? Math.max(low, Math.min(high, value)) : fallback
 
+export function normalizePdfOptions(options) {
+  const text = (key, limit) => String(options[key] ?? '').trim().slice(0, limit)
+  return {
+    ...options,
+    paper: ['letter', 'custom'].includes(options.paper) ? options.paper : 'a4',
+    orientation: options.orientation === 'landscape' ? 'landscape' : 'portrait',
+    margin: bounded(options.margin, 5, 35, 14),
+    spacing: bounded(options.spacing, 0, 24, 4),
+    scale: bounded(options.scale, 25, 100, 100),
+    title: text('title', 150), author: text('author', 150),
+    header: text('header', 120), footer: text('footer', 120),
+    numbered: Boolean(options.numbered),
+  }
+}
+
 export function layoutSheets(sheets, settings) {
   const sizes = {
     a4: [210, 297], letter: [215.9, 279.4],

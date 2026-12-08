@@ -11,20 +11,21 @@ TabSnap extracts guitar tabs and other supported scores already shown in local t
 ## Features
 
 - Suggest a score region using samples from several points in the video. Move, resize or override the suggestion.
-- Detect changes in the score, suppress supported playback highlights or cursors, and capture fixed pages, overlapping views or scrolling scores.
+- Detect where a score is present, including semi-transparent overlays. Track changes in notation while suppressing supported playback cursors, colored highlights and moving backgrounds.
+- Capture fixed pages, overlapping views or scrolling scores. Recover cleaner images from matching frames and filter consecutive repeat captures.
 - Stitch overlapping fragments, review uncertain joins, and crop or enhance score images while keeping the originals available.
-- Preview page layout, adjust spacing and page breaks, and export a printable PDF. Save the project to resume later.
+- Choose the image version for each fragment or for the whole document. Editing, page preview and PDF export share the selected images and the preview's page layout. Save the project to resume later.
 
 ## Windows x64 downloads
 
-See [GitHub Releases](https://github.com/Xiaoliudao/Tab-Snap/releases) for published portable builds. The **v1.0.0-rc.1** ZIP is awaiting its binary redistribution review. Once published, download the ZIP, check its SHA-256 against the release checksum, extract the entire archive, and double-click **TabSnap.exe**. The archive contains the desktop runtime and video tools. Windows may warn about unsigned builds or block them under device policy. [Release notes](docs/RELEASE-NOTES.md) · [Third-party notices](THIRD-PARTY-NOTICES.md)
+Download the **v1.0.1-rc.1** Windows x64 pre-release. Check the ZIP against `SHA256SUMS.txt` from the same release, extract the entire archive, and double-click **TabSnap.exe**. The archive contains the desktop runtime and video tools. Windows may warn about unsigned builds or block them under device policy. [Windows portable ZIP](https://github.com/Xiaoliudao/Tab-Snap/releases/download/v1.0.1-rc.1/TabSnap-v1.0.1-rc.1-win-x64.zip) · [GitHub Release and checksums](https://github.com/Xiaoliudao/Tab-Snap/releases/tag/v1.0.1-rc.1) · [Third-party notices](THIRD-PARTY-NOTICES.md)
 
 ## Use TabSnap
 
 1. Import or drop a local MP4, MKV, MOV, AVI, WebM, M4V, MPG or MPEG. Check the recommended box against measure numbers, fingering and rhythm markings.
-2. Pick a mode or use the display-style detector. Try a short section before extracting the full video. Use frame stepping and capture to add a missing view.
-3. In **Edit**, select and reorder images, adjust crops or enhancements, and review the joins. Compare adjusted results with their original images.
-4. In **PDF Layout**, set the paper size, orientation, margins and spacing. Select a row to adjust its size or insert a page break, then save the PDF. A4 portrait is the default.
+2. Pick a mode or use the display-style detector. Use **Overlapping views** if the current score view moves to partly repeated measures. Try a short section before extracting the full video. Frame stepping and manual capture can add a missing view.
+3. In **Edit**, select and reorder images, adjust crops or enhancements, and review the joins. Automatic image selection uses a cleaned or recovered image when available and the original crop as a fallback. Choose an image version for an individual fragment or apply it to all fragments.
+4. In **PDF Layout**, check the image-source labels, paper size, margins and spacing. Select a row to resize it or insert a page break, then save the PDF. A4 portrait is the default.
 5. Save the project to resume later. Projects retain score images and use a reference to the original video. Reconnect a moved source from the workspace. Stored images can still be edited and exported when a video is unavailable.
 
 Videos and PDFs are processed locally without an account or cloud service. On Windows the app stores settings and projects under `%APPDATA%\TabSnap`. Use **Settings and help** to review temporary storage, clear expired workspace files or switch languages. The desktop build reads the selected video at its original path and uses a temporary playback preview when needed.
@@ -43,7 +44,7 @@ Install Node.js 22.12 or later on Windows and run `npm ci` from the project. Dou
 | `npm run build` | Type-checks and builds the production React assets. |
 | `npm run start:desktop` | Builds the assets and starts the development Electron app. |
 | `npm test` | Runs extraction, image, layout and project storage tests. |
-| `npm run package:win` | Builds the Windows x64 directory, ZIP and checksums. The first build fetches a pinned video tools archive and checks its SHA-256. |
+| `npm run package:win` | Builds the Windows x64 directory, portable and corresponding source ZIPs, and checksums. Prepare the matching inputs using the [video tools build instructions](docs/FFMPEG-BUILD.md). |
 | `npm run verify:desktop` | Extracts the candidate ZIP to Windows temporary storage and checks the actual desktop workflow. The local real-video regression requires `花之舞.mkv`. |
 | `node scripts/verify-desktop-formats.cjs` | Checks five containers with synthetic clips and refreshes the product screenshot. |
 
